@@ -1,70 +1,38 @@
+import os
 import gradio as gr
-from huggingface_hub import InferenceClient
+from transformers import AutoModelForCausalLM, AutoTokenizer
+import torch
 
+# Load small model (CPU-friendly)
+model_name = "distilgpt2"
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name)
 
-def respond(
-    message,
-    history: list[dict[str, str]],
-    system_message,
-    max_tokens,
-    temperature,
-    top_p,
-    hf_token: gr.OAuthToken,
-):
-    """
-    For more information on `huggingface_hub` Inference API support, please check the docs: https://huggingface.co/docs/huggingface_hub/v0.22.2/en/guides/inference
-    """
-    client = InferenceClient(token=hf_token.token, model="openai/gpt-oss-20b")
+# Chat function
+def chat(user_message, history=[]):
+    # Join conversation history
+    chat_input = ""
+    for u, r in history:
+        chat_input += f"User: {u}\nBot: {r}\n"
+    chat_input += f"User: {user_message}\nBot:"
 
-    messages = [{"role": "system", "content": system_message}]
+    inputs = tokenizer.encode(chat_input, return_tensors="pt")
+    outputs = model.generate(inputs, max_length=100, pad_token_id=tokenizer.eos_token_id)
+    reply = tokenizer.decode(outputs[0], skip_special_tokens=True)
+    
+    # Extract only bot's latest reply
+    reply = reply.split("Bot:")[-1].strip()
+    
+    history.append((user_message, reply))
+    return history, history
 
-    messages.extend(history)
-
-    messages.append({"role": "user", "content": message})
-
-    response = ""
-
-    for message in client.chat_completion(
-        messages,
-        max_tokens=max_tokens,
-        stream=True,
-        temperature=temperature,
-        top_p=top_p,
-    ):
-        choices = message.choices
-        token = ""
-        if len(choices) and choices[0].delta.content:
-            token = choices[0].delta.content
-
-        response += token
-        yield response
-
-
-"""
-For information on how to customize the ChatInterface, peruse the gradio docs: https://www.gradio.app/docs/chatinterface
-"""
-chatbot = gr.ChatInterface(
-    respond,
-    type="messages",
-    additional_inputs=[
-        gr.Textbox(value="You are a friendly Chatbot.", label="System message"),
-        gr.Slider(minimum=1, maximum=2048, value=512, step=1, label="Max new tokens"),
-        gr.Slider(minimum=0.1, maximum=4.0, value=0.7, step=0.1, label="Temperature"),
-        gr.Slider(
-            minimum=0.1,
-            maximum=1.0,
-            value=0.95,
-            step=0.05,
-            label="Top-p (nucleus sampling)",
-        ),
-    ],
+# Gradio Interface
+iface = gr.Interface(
+    fn=chat,
+    inputs=["text", "state"],
+    outputs=["chatbot", "state"],
+    live=True
 )
 
-with gr.Blocks() as demo:
-    with gr.Sidebar():
-        gr.LoginButton()
-    chatbot.render()
-
-
-if __name__ == "__main__":
-    demo.launch()
+# Use Railway port
+iface.launch(server_name="0.0.0.0", server_port=int(os.environ.get("PORT", 7860)))
